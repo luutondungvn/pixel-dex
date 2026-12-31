@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="dex_desktop_start">#0A0F1E</color>
+    <color name="dex_desktop_end">#131D36</color>
+    <color name="dex_taskbar">#EB111726</color>
+    <color name="dex_hairline">#283552</color>
+    <color name="dex_card">#192238</color>
+    <color name="dex_accent">#3B82F6</color>
+    <color name="dex_badge">#EF4444</color>
+    <color name="dex_green">#22C55E</color>
+    <color name="dex_text_secondary">#9AA8C7</color>
+    <color name="dex_drawer">#F2141B2D</color>
+    <color name="ic_launcher_background">#131D36</color>
+    <color name="text_primary">#E5E7EB</color>
+    <color name="text_secondary">#9AA8C7</color>
+    <color name="accent">#3B82F6</color>
+    <color name="taskbar_bg">#EB111726</color>
+    <color name="taskbar_line">#283552</color>
+    <color name="white">#FFFFFF</color>
+</resources>

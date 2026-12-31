@@ -1,0 +1,24 @@
+# Proprietary Samsung DeX reference binaries (too large & non-redistributable)
+SamsungDeXSetupWin.exe
+Samsung DeX/
+
+# Portable scrcpy binaries (auto-downloaded via setup_pc.ps1)
+tools/scrcpy/
+
+# Python cache & machine-specific config
+pc/__pycache__/
+*.pyc
+pc/pixel_dex_config.json
+
+# Android Gradle & build outputs + machine-specific SDK path
+android/PixelDeXLauncher/.gradle/
+android/PixelDeXLauncher/.idea/
+android/PixelDeXLauncher/local.properties
+android/PixelDeXLauncher/app/build/
+android/PixelDeXLauncher/build/
+*.iml
+
+# Temporary task files & OS junk
+.opencode_task*.md
+.DS_Store
+Thumbs.db

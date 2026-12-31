@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pixel DeX</string>
+    <string name="send_to_pc_label">Send to PC (Pixel DeX)</string>
+    <string name="notif_listener_label">Pixel DeX Notifications</string>
+
+    <!-- Desktop -->
+    <string name="menu_open_floating">Open Floating Window</string>
+    <string name="menu_open_fullscreen">Open Fullscreen</string>
+    <string name="menu_pin_unpin_taskbar">Pin/Unpin Taskbar</string>
+    <string name="menu_pin_unpin_desktop">Pin/Unpin Desktop</string>
+    <string name="menu_remove_desktop">Remove from Desktop</string>
+
+    <!-- Taskbar / panels -->
+    <string name="cd_apps">Apps</string>
+    <string name="cd_send_to_pc">Send to PC</string>
+    <string name="cd_quick_settings">Quick Settings</string>
+    <string name="cd_notifications">Notifications</string>
+    <string name="cd_wifi">Wi-Fi</string>
+    <string name="cd_search">Search apps</string>
+    <string name="hint_search_apps">Search apps…</string>
+    <string name="panel_app_drawer">All apps</string>
+    <string name="panel_quick_settings">Quick Settings</string>
+    <string name="panel_notifications">Notifications</string>
+    <string name="clear_all">Clear All</string>
+    <string name="no_notifications">No notifications</string>
+    <string name="launch_mode_label">Launch Mode</string>
+    <string name="launch_mode_floating">Launch Mode: Floating Window</string>
+    <string name="launch_mode_fullscreen">Launch Mode: Fullscreen</string>
+    <string name="media_volume">Media Volume</string>
+    <string name="shortcut_open_settings">Open Android Settings</string>
+    <string name="shortcut_open_downloads">Open Downloads / FromPC</string>
+    <string name="no_apps_found">No apps found</string>
+</resources>
