@@ -16,7 +16,7 @@ A Windows PC + Android 16 companion setup giving **Google Pixel 6** (non-root) a
 ## Quick Start on a New Windows PC
 1. Clone this repository:
    ```powershell
-   git clone <YOUR_GITHUB_REPO_URL>
+   git clone https://github.com/luutondungvn/pixel-dex.git
    cd pixel-dex
    ```
 2. Run the bootstrap script once (installs Python deps + downloads portable `scrcpy`):
