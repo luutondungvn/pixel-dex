@@ -20,5 +20,6 @@ android/PixelDeXLauncher/build/
 
 # Temporary task files & OS junk
 .opencode_task*.md
+.codegraph/
 .DS_Store
 Thumbs.db
