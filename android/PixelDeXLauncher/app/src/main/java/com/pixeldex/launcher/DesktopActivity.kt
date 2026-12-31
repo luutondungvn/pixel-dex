@@ -10,10 +10,12 @@ import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -33,6 +35,7 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -49,9 +52,12 @@ import java.util.concurrent.Executors
 class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
 
     private lateinit var prefs: PrefsStore
+    private lateinit var rootView: FrameLayout
     private lateinit var desktopArea: FrameLayout
     private lateinit var desktopIcons: RecyclerView
     private lateinit var panelScrim: View
+    private lateinit var taskbar: LinearLayout
+    private lateinit var taskbarTopLine: View
     private lateinit var appDrawer: LinearLayout
     private lateinit var quickPanel: LinearLayout
     private lateinit var notificationPanel: LinearLayout
@@ -67,6 +73,13 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
     private lateinit var slotRight: LinearLayout
     private lateinit var navGroup: LinearLayout
     private lateinit var appDeckGroup: LinearLayout
+    private lateinit var btnThemeM3: TextView
+    private lateinit var btnThemeGlass: TextView
+    private lateinit var btnModeDark: TextView
+    private lateinit var btnModeLight: TextView
+    private lateinit var btnOpenSettings: TextView
+    private lateinit var btnOpenDownloads: TextView
+    private lateinit var btnClearNotifs: TextView
     private lateinit var btnNavLeft: TextView
     private lateinit var btnNavCenter: TextView
     private lateinit var btnNavRight: TextView
@@ -81,6 +94,12 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
     private lateinit var batteryText: TextView
     private lateinit var wifiIcon: ImageView
     private lateinit var switchFreeform: Switch
+    private lateinit var switchWifi: Switch
+    private lateinit var wifiStatusText: TextView
+    private lateinit var btnWifiSettings: TextView
+    private lateinit var btnImeMode: TextView
+    private lateinit var btnImeEn: TextView
+    private lateinit var btnImeVi: TextView
     private lateinit var launchModeValue: TextView
     private lateinit var volumeSeek: SeekBar
 
@@ -88,6 +107,10 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
     private var allApps: List<AppEntry> = emptyList()
+    private var desktopResumed: Boolean = false
+    private var updatingWifiSwitch = false
+    private var wifiOffConfirmUntil = 0L
+    private var lastMaximizeRequestAt = 0L
     private lateinit var desktopAdapter: DesktopIconAdapter
     private lateinit var drawerAdapter: DrawerIconAdapter
     private lateinit var notifAdapter: NotificationAdapter
@@ -123,6 +146,91 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         }
     }
 
+    private val themeSyncReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_SET_THEME) return
+            val theme = intent.getStringExtra("theme")
+            val mode = intent.getStringExtra("mode")
+            if (!theme.isNullOrBlank()) prefs.uiTheme = theme
+            if (!mode.isNullOrBlank()) prefs.uiDarkMode = mode != "light"
+            applyUiTheme()
+        }
+    }
+
+    private val wifiStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != DexBridge.ACTION_WIFI_STATE) return
+            val enabled = intent.getStringExtra("enabled") == "true"
+            val ssid = intent.getStringExtra("ssid").orEmpty()
+            val warn = intent.getStringExtra("warn").orEmpty()
+            wifiIcon.alpha = if (enabled) 1.0f else 0.35f
+            wifiStatusText.text = when {
+                !enabled -> "Off"
+                ssid.isNotBlank() -> ssid
+                else -> "On"
+            }
+            updatingWifiSwitch = true
+            switchWifi.isChecked = enabled
+            updatingWifiSwitch = false
+            if (warn == "wireless_active") {
+                wifiOffConfirmUntil = SystemClock.uptimeMillis() + 6000L
+                Toast.makeText(
+                    this@DesktopActivity,
+                    "Wireless DeX active — tap Wi-Fi switch again within 6s to turn off Wi-Fi",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private val tasksUpdatedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != DexBridge.ACTION_TASKS_UPDATED) return
+            val pkgs = intent.getStringExtra("packages").orEmpty()
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            FreeformLauncher.syncRecent(pkgs)
+            refreshTaskbar()
+        }
+    }
+
+    private val windowsSyncReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != DexBridge.ACTION_WINDOWS_SYNC) return
+            val raw = intent.getStringExtra("windows").orEmpty()
+            DexNavOverlay.handleWindowsSync(applicationContext, raw)
+        }
+    }
+
+    private val imeModeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != DexBridge.ACTION_IME_MODE_CHANGED) return
+            val mode = intent.getStringExtra("mode")
+            if (!mode.isNullOrBlank()) prefs.imeMode = mode
+            updateImeUi()
+        }
+    }
+
+    private val wifiManagerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != WifiManager.WIFI_STATE_CHANGED_ACTION) return
+            updateWifi()
+            DexBridge.requestWifiStatus()
+        }
+    }
+
+    private val packageChangeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REMOVED -> {
+                    AppRepository.invalidate()
+                    refreshAll(forceApps = true)
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_desktop)
@@ -134,15 +242,44 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         setupQuickPanel()
         setupNotifications()
         setupTaskbar()
-        refreshAll()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                closePanels()
+            }
+        })
+        pinTaskbarIfSecondaryDisplay()
+        applyUiTheme()
+        DexNavOverlay.onAppsChanged = { runOnUiThread { refreshTaskbar() } }
+        DexAccessibilityService.onAppsUpdated = { runOnUiThread { refreshTaskbar() } }
+        rootView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val dId = display?.displayId ?: 0
+            if (dId > 0) {
+                val realW = FreeformLauncher.displayRealSize(this, dId).first
+                val w = rootView.width
+                if (w > 0 && w < (realW * 0.95f).toInt() &&
+                    SystemClock.uptimeMillis() - lastMaximizeRequestAt > 2000L
+                ) {
+                    lastMaximizeRequestAt = SystemClock.uptimeMillis()
+                    DexBridge.maximizeDesktop(dId)
+                }
+            }
+        }
+        refreshAll(forceApps = true)
+        registerLiveReceivers()
         DexNotificationListener.register(this)
     }
 
-    override fun onResume() {
-        super.onResume()
-        hideSystemBars()
-        refreshAll()
-        updateWifi()
+    private fun pinTaskbarIfSecondaryDisplay() {
+        val dId = display?.displayId ?: 0
+        if (dId > 0) {
+            val pinned = DexNavOverlay.attachPinnedTaskbar(this, dId, taskbar)
+            if (pinned) {
+                taskbarTopLine.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun registerLiveReceivers() {
         handler.removeCallbacks(clockTicker)
         handler.post(clockTicker)
         try {
@@ -156,17 +293,93 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         try {
             registerReceiver(timeReceiver, timeFilter)
         } catch (_: Throwable) {}
+        try {
+            registerReceiver(
+                themeSyncReceiver,
+                IntentFilter(ACTION_SET_THEME),
+                Context.RECEIVER_EXPORTED
+            )
+        } catch (_: Throwable) {}
+        try {
+            registerReceiver(
+                wifiStateReceiver,
+                IntentFilter(DexBridge.ACTION_WIFI_STATE),
+                Context.RECEIVER_EXPORTED
+            )
+        } catch (_: Throwable) {}
+        try {
+            registerReceiver(
+                tasksUpdatedReceiver,
+                IntentFilter(DexBridge.ACTION_TASKS_UPDATED),
+                Context.RECEIVER_EXPORTED
+            )
+        } catch (_: Throwable) {}
+        try {
+            registerReceiver(
+                windowsSyncReceiver,
+                IntentFilter(DexBridge.ACTION_WINDOWS_SYNC),
+                Context.RECEIVER_EXPORTED
+            )
+        } catch (_: Throwable) {}
+        try {
+            registerReceiver(
+                imeModeReceiver,
+                IntentFilter(DexBridge.ACTION_IME_MODE_CHANGED),
+                Context.RECEIVER_EXPORTED
+            )
+        } catch (_: Throwable) {}
+        try {
+            registerReceiver(
+                wifiManagerReceiver,
+                IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            )
+        } catch (_: Throwable) {}
+        try {
+            val pkgFilter = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addDataScheme("package")
+            }
+            registerReceiver(packageChangeReceiver, pkgFilter)
+        } catch (_: Throwable) {}
+    }
+
+    override fun onResume() {
+        super.onResume()
+        desktopResumed = true
+        DexNavOverlay.hideRecentsPopup()
+        pinTaskbarIfSecondaryDisplay()
+        hideSystemBars()
+        refreshAll(forceApps = false)
+        updateWifi()
+        DexAccessibilityService.requestWindowSync()
+        DexBridge.requestWifiStatus()
     }
 
     override fun onPause() {
         super.onPause()
-        handler.removeCallbacks(clockTicker)
-        try { unregisterReceiver(batteryReceiver) } catch (_: Throwable) {}
-        try { unregisterReceiver(timeReceiver) } catch (_: Throwable) {}
+        desktopResumed = false
+    }
+
+    override fun onStop() {
+        super.onStop()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        handler.removeCallbacks(clockTicker)
+        try { unregisterReceiver(batteryReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(timeReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(themeSyncReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(wifiStateReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(tasksUpdatedReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(windowsSyncReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(imeModeReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(wifiManagerReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(packageChangeReceiver) } catch (_: Throwable) {}
+        DexNavOverlay.onAppsChanged = null
+        DexAccessibilityService.onAppsUpdated = null
+        DexNavOverlay.detach()
         DexNotificationListener.unregister(this)
         ioExecutor.shutdown()
     }
@@ -174,11 +387,6 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemBars()
-    }
-
-    override fun onBackPressed() {
-        if (closePanels()) return
-        // Keep desktop alive; don't finish.
     }
 
     override fun onNotificationsChanged(items: List<DexNotif>) {
@@ -191,9 +399,12 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
     }
 
     private fun bindViews() {
+        rootView = findViewById(R.id.root)
         desktopArea = findViewById(R.id.desktopArea)
         desktopIcons = findViewById(R.id.desktopIcons)
         panelScrim = findViewById(R.id.panelScrim)
+        taskbar = findViewById(R.id.taskbar)
+        taskbarTopLine = findViewById(R.id.taskbarTopLine)
         appDrawer = findViewById(R.id.appDrawer)
         quickPanel = findViewById(R.id.quickPanel)
         notificationPanel = findViewById(R.id.notificationPanel)
@@ -209,6 +420,13 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         slotRight = findViewById(R.id.slotRight)
         navGroup = findViewById(R.id.navGroup)
         appDeckGroup = findViewById(R.id.appDeckGroup)
+        btnThemeM3 = findViewById(R.id.btnThemeM3)
+        btnThemeGlass = findViewById(R.id.btnThemeGlass)
+        btnModeDark = findViewById(R.id.btnModeDark)
+        btnModeLight = findViewById(R.id.btnModeLight)
+        btnOpenSettings = findViewById(R.id.btnOpenSettings)
+        btnOpenDownloads = findViewById(R.id.btnOpenDownloads)
+        btnClearNotifs = findViewById(R.id.btnClearNotifs)
         btnNavLeft = findViewById(R.id.btnNavLeft)
         btnNavCenter = findViewById(R.id.btnNavCenter)
         btnNavRight = findViewById(R.id.btnNavRight)
@@ -223,6 +441,12 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         batteryText = findViewById(R.id.batteryText)
         wifiIcon = findViewById(R.id.wifiIcon)
         switchFreeform = findViewById(R.id.switchFreeform)
+        switchWifi = findViewById(R.id.switchWifi)
+        wifiStatusText = findViewById(R.id.wifiStatusText)
+        btnWifiSettings = findViewById(R.id.btnWifiSettings)
+        btnImeMode = findViewById(R.id.btnImeMode)
+        btnImeEn = findViewById(R.id.btnImeEn)
+        btnImeVi = findViewById(R.id.btnImeVi)
         launchModeValue = findViewById(R.id.launchModeValue)
         volumeSeek = findViewById(R.id.volumeSeek)
 
@@ -245,7 +469,7 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
 
     private fun layoutDesktopGrid() {
         val h = desktopIcons.height.takeIf { it > 0 } ?: return
-        val rowHeightPx = dp(104)
+        val rowHeightPx = dp(116)
         val rows = (h / rowHeightPx).coerceAtLeast(3)
         val lm = desktopIcons.layoutManager as? GridLayoutManager
         if (lm == null || lm.spanCount != rows) {
@@ -281,6 +505,30 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
             updateLaunchModeLabel()
         }
 
+        switchWifi.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingWifiSwitch) return@setOnCheckedChangeListener
+            var force = false
+            if (!isChecked) {
+                if (SystemClock.uptimeMillis() <= wifiOffConfirmUntil) {
+                    force = true
+                    wifiOffConfirmUntil = 0L
+                }
+            } else {
+                wifiOffConfirmUntil = 0L
+            }
+            DexBridge.toggleWifi(isChecked, force)
+        }
+        btnWifiSettings.setOnClickListener {
+            closePanels()
+            openWifiSettings()
+        }
+        btnImeMode.setOnClickListener {
+            val next = if (prefs.imeMode == PrefsStore.IME_VI) PrefsStore.IME_EN else PrefsStore.IME_VI
+            setImeMode(next)
+        }
+        btnImeEn.setOnClickListener { setImeMode(PrefsStore.IME_EN) }
+        btnImeVi.setOnClickListener { setImeMode(PrefsStore.IME_VI) }
+
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -296,14 +544,19 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        findViewById<TextView>(R.id.btnOpenSettings).setOnClickListener {
+        btnOpenSettings.setOnClickListener {
             closePanels()
             launchIntent(Intent(Settings.ACTION_SETTINGS), freeform = true)
         }
-        findViewById<TextView>(R.id.btnOpenDownloads).setOnClickListener {
+        btnOpenDownloads.setOnClickListener {
             closePanels()
             openDownloads()
         }
+
+        btnThemeM3.setOnClickListener { setUiTheme(PrefsStore.THEME_MATERIAL_YOU) }
+        btnThemeGlass.setOnClickListener { setUiTheme(PrefsStore.THEME_LIQUID_GLASS) }
+        btnModeDark.setOnClickListener { setUiDarkMode(true) }
+        btnModeLight.setOnClickListener { setUiDarkMode(false) }
 
         btnNavLeft.setOnClickListener { setNavPosition(PrefsStore.POS_LEFT) }
         btnNavCenter.setOnClickListener { setNavPosition(PrefsStore.POS_CENTER) }
@@ -336,25 +589,68 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         }
 
         findViewById<ImageButton>(R.id.btnNavBack).setOnClickListener {
-            if (!closePanels()) {
-                if (!DexAccessibilityService.goBack()) {
-                    onBackPressedDispatcher.onBackPressed()
-                }
+            DexNavOverlay.hideRecentsPopup()
+            if (closePanels()) return@setOnClickListener
+            if (desktopResumed) return@setOnClickListener
+            if (!DexAccessibilityService.goBack()) {
+                FreeformLauncher.bringDesktopHome(this, display?.displayId ?: 0)
             }
         }
         findViewById<ImageButton>(R.id.btnNavHome).setOnClickListener {
+            DexNavOverlay.hideRecentsPopup()
             closePanels()
-            if (!DexAccessibilityService.goHome()) {
-                val homeIntent = Intent(this, DesktopActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                startActivity(homeIntent)
+            FreeformLauncher.bringDesktopHome(this, display?.displayId ?: 0)
+        }
+        val recentsBtn = findViewById<ImageButton>(R.id.btnNavRecents)
+        recentsBtn.setOnClickListener { anchor ->
+            closePanels()
+            val dId = display?.displayId ?: 0
+            if (DexNavOverlay.isPinned()) {
+                DexNavOverlay.toggleRecentsPopup(this, dId)
+            } else {
+                val recent = FreeformLauncher.recentLaunched()
+                    .mapNotNull { pkg -> allApps.firstOrNull { it.packageName == pkg } }
+                if (recent.isEmpty()) {
+                    Toast.makeText(this, "No recent apps yet", Toast.LENGTH_SHORT).show()
+                } else {
+                    val menu = PopupMenu(this, anchor)
+                    recent.forEachIndexed { idx, app -> menu.menu.add(0, idx, idx, app.label) }
+                    menu.setOnMenuItemClickListener { item ->
+                        recent.getOrNull(item.itemId)?.let { launchApp(it, prefs.defaultFreeform) }
+                        true
+                    }
+                    menu.show()
+                }
             }
         }
-        findViewById<ImageButton>(R.id.btnNavRecents).setOnClickListener {
+        recentsBtn.setOnLongClickListener { view ->
+            showRecentsActionsMenu(view)
+        }
+        recentsBtn.setOnGenericMotionListener { view, event ->
+            if (event.action == MotionEvent.ACTION_BUTTON_PRESS &&
+                event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)
+            ) {
+                showRecentsActionsMenu(view)
+            } else false
+        }
+
+        wifiIcon.setOnClickListener {
+            togglePanel(quickPanel)
+            DexBridge.requestWifiStatus()
+        }
+        wifiIcon.setOnLongClickListener {
             closePanels()
-            if (!DexAccessibilityService.openRecents()) {
-                Toast.makeText(this, "Enable Pixel DeX Navigation accessibility service for Recents", Toast.LENGTH_SHORT).show()
-            }
+            openWifiSettings()
+            true
+        }
+        wifiIcon.setOnGenericMotionListener { _, event ->
+            if (event.action == MotionEvent.ACTION_BUTTON_PRESS &&
+                event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)
+            ) {
+                closePanels()
+                openWifiSettings()
+                true
+            } else false
         }
 
         // Right-click or long-press on taskbar to move Nav Buttons or App Deck directly
@@ -382,8 +678,151 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         applyTaskbarLayout()
     }
 
+    private fun setUiTheme(theme: String) {
+        prefs.uiTheme = theme
+        applyUiTheme()
+    }
+
+    private fun setUiDarkMode(dark: Boolean) {
+        prefs.uiDarkMode = dark
+        applyUiTheme()
+    }
+
+    private fun setImeMode(mode: String) {
+        prefs.imeMode = mode
+        updateImeUi()
+        sendBroadcast(
+            Intent(DexBridge.ACTION_IME_MODE_CHANGED)
+                .setPackage(packageName)
+                .putExtra("mode", mode)
+        )
+        val label = if (mode == PrefsStore.IME_VI) "Keyboard: Tiếng Việt (Telex)" else "Keyboard: English"
+        Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateImeUi() {
+        val p = DexThemeStyler.palette(this, prefs.uiTheme, prefs.uiDarkMode)
+        val isVi = prefs.imeMode == PrefsStore.IME_VI
+        btnImeMode.text = if (isVi) "VI" else "EN"
+        btnImeMode.background = DexThemeStyler.pillDrawable(
+            if (isVi) p.pillActiveBg else p.pillIdleBg,
+            dp(8).toFloat(),
+            if (isVi) p.accent else p.hairline,
+            dp(1).coerceAtLeast(1)
+        )
+        btnImeMode.setTextColor(if (isVi) p.pillActiveText else p.textPrimary)
+        styleSegmented(btnImeEn, !isVi, p)
+        styleSegmented(btnImeVi, isVi, p)
+    }
+
+    private fun applyUiTheme() {
+        val p = DexThemeStyler.palette(this, prefs.uiTheme, prefs.uiDarkMode)
+        val strokePx = dp(1).coerceAtLeast(1)
+
+        // Wallpaper ground
+        rootView.background = DexThemeStyler.desktopBackground(p)
+
+        // Taskbar: Floating capsule glass bar in Liquid Glass vs docked M3 tonal bar in Material You
+        val tbLp = taskbar.layoutParams as? FrameLayout.LayoutParams
+        if (tbLp != null) {
+            if (p.isGlass) {
+                tbLp.marginStart = dp(14)
+                tbLp.marginEnd = dp(14)
+                tbLp.bottomMargin = dp(10)
+            } else {
+                tbLp.marginStart = 0
+                tbLp.marginEnd = 0
+                tbLp.bottomMargin = 0
+            }
+            taskbar.layoutParams = tbLp
+        }
+        taskbar.background = DexThemeStyler.chromeSurface(
+            p,
+            radiusPx = if (p.isGlass) dp(28).toFloat() else 0f,
+            isTaskbar = true,
+            strokePx = if (p.isGlass) strokePx else 0
+        )
+        taskbar.elevation = if (p.isGlass) dp(14).toFloat() else dp(4).toFloat()
+        taskbarTopLine.visibility = if (p.isGlass || DexNavOverlay.isPinned()) View.GONE else View.VISIBLE
+        taskbarTopLine.setBackgroundColor(p.hairline)
+
+        // Floating Chrome Panels (App Drawer, Quick Settings, Notifications)
+        val panelRadius = dp(if (p.isGlass) 24 else 28).toFloat()
+        val panelBg = { DexThemeStyler.chromeSurface(p, panelRadius, isTaskbar = false, strokePx = strokePx) }
+        appDrawer.background = panelBg()
+        quickPanel.background = panelBg()
+        notificationPanel.background = panelBg()
+
+        // Search bar & secondary action buttons
+        searchApps.background = DexThemeStyler.pillDrawable(p.inputBg, dp(if (p.isGlass) 14 else 24).toFloat(), p.hairline, strokePx)
+        searchApps.setTextColor(p.textPrimary)
+        searchApps.setHintTextColor(p.textSecondary)
+
+        val actionRadius = dp(if (p.isGlass) 12 else 20).toFloat()
+        btnOpenSettings.background = DexThemeStyler.pillDrawable(p.pillIdleBg, actionRadius)
+        btnOpenSettings.setTextColor(p.textPrimary)
+        btnOpenDownloads.background = DexThemeStyler.pillDrawable(p.pillIdleBg, actionRadius)
+        btnOpenDownloads.setTextColor(p.textPrimary)
+        btnWifiSettings.background = DexThemeStyler.pillDrawable(p.pillIdleBg, actionRadius)
+        btnWifiSettings.setTextColor(p.textPrimary)
+
+        // Recolor panel texts & icons for Dark/Light WCAG AA contrast
+        recolorPanelTexts(appDrawer, p)
+        recolorPanelTexts(quickPanel, p)
+        recolorPanelTexts(notificationPanel, p)
+        wifiStatusText.setTextColor(p.textSecondary)
+        launchModeValue.setTextColor(p.accent)
+        btnClearNotifs.setTextColor(p.accent)
+        appCount.setTextColor(p.textSecondary)
+        notifEmpty.setTextColor(p.textSecondary)
+        clockText.setTextColor(p.textPrimary)
+        dateText.setTextColor(p.textSecondary)
+        batteryText.setTextColor(p.textPrimary)
+        wifiIcon.setColorFilter(p.iconTint)
+
+        // Tint monochrome taskbar icons (look up inside taskbar so it works when pinned as overlay)
+        listOf(
+            R.id.btnApps, R.id.btnNavBack, R.id.btnNavHome, R.id.btnNavRecents,
+            R.id.btnSendToPc, R.id.btnQuickSettings, R.id.btnNotifications
+        ).forEach { id ->
+            taskbar.findViewById<ImageButton>(id)?.setColorFilter(p.iconTint)
+        }
+
+        // Update adapters so desktop icons, drawer labels, and notification cards match Dark/Light & theme
+        if (::desktopAdapter.isInitialized) desktopAdapter.updatePalette(p)
+        if (::drawerAdapter.isInitialized) drawerAdapter.updatePalette(p)
+        if (::notifAdapter.isInitialized) notifAdapter.updatePalette(p)
+
+        // Update segmented pills (UI Style, Appearance, Nav & Deck positions)
+        styleSegmented(btnThemeM3, !p.isGlass, p)
+        styleSegmented(btnThemeGlass, p.isGlass, p)
+        styleSegmented(btnModeDark, p.isDark, p)
+        styleSegmented(btnModeLight, !p.isDark, p)
+        applyTaskbarLayout()
+        updateImeUi()
+        DexNavOverlay.refreshTheme(this)
+    }
+
+    private fun styleSegmented(tv: TextView, active: Boolean, p: DexPalette) {
+        val r = dp(if (p.isGlass) 10 else 18).toFloat()
+        tv.background = DexThemeStyler.pillDrawable(if (active) p.pillActiveBg else p.pillIdleBg, r)
+        tv.setTextColor(if (active) p.pillActiveText else p.textPrimary)
+    }
+
+    private fun recolorPanelTexts(view: View, p: DexPalette) {
+        if (view is TextView && view !is EditText) {
+            view.setTextColor(p.textPrimary)
+        } else if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                recolorPanelTexts(view.getChildAt(i), p)
+            }
+        }
+    }
+
     private fun showTaskbarPositionMenu(anchor: View) {
         val menu = PopupMenu(this, anchor)
+        menu.menu.add("UI Style -> Material You")
+        menu.menu.add("UI Style -> Liquid Glass")
         menu.menu.add("Nav Buttons -> Left")
         menu.menu.add("Nav Buttons -> Center")
         menu.menu.add("Nav Buttons -> Right")
@@ -392,6 +831,8 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         menu.menu.add("App Deck -> Right")
         menu.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
+                "UI Style -> Material You" -> setUiTheme(PrefsStore.THEME_MATERIAL_YOU)
+                "UI Style -> Liquid Glass" -> setUiTheme(PrefsStore.THEME_LIQUID_GLASS)
                 "Nav Buttons -> Left" -> setNavPosition(PrefsStore.POS_LEFT)
                 "Nav Buttons -> Center" -> setNavPosition(PrefsStore.POS_CENTER)
                 "Nav Buttons -> Right" -> setNavPosition(PrefsStore.POS_RIGHT)
@@ -401,7 +842,11 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
             }
             true
         }
-        menu.show()
+        try {
+            menu.show()
+        } catch (_: Throwable) {
+            if (!desktopResumed) FreeformLauncher.bringDesktopHome(this, display?.displayId ?: 0)
+        }
     }
 
     private fun applyTaskbarLayout() {
@@ -457,23 +902,33 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
             appDrawer.layoutParams = drawerLp
         }
 
-        // Highlight active pills in Quick Settings
-        val activeColor = getColor(R.color.accent)
-        val idleColor = 0xFF22304D.toInt()
-        btnNavLeft.setBackgroundColor(if (navPos == PrefsStore.POS_LEFT) activeColor else idleColor)
-        btnNavCenter.setBackgroundColor(if (navPos == PrefsStore.POS_CENTER) activeColor else idleColor)
-        btnNavRight.setBackgroundColor(if (navPos == PrefsStore.POS_RIGHT) activeColor else idleColor)
-        btnDeckLeft.setBackgroundColor(if (deckPos == PrefsStore.POS_LEFT) activeColor else idleColor)
-        btnDeckCenter.setBackgroundColor(if (deckPos == PrefsStore.POS_CENTER) activeColor else idleColor)
-        btnDeckRight.setBackgroundColor(if (deckPos == PrefsStore.POS_RIGHT) activeColor else idleColor)
+        // Highlight active pills in Quick Settings using current design system palette
+        val p = DexThemeStyler.palette(this, prefs.uiTheme, prefs.uiDarkMode)
+        styleSegmented(btnNavLeft, navPos == PrefsStore.POS_LEFT, p)
+        styleSegmented(btnNavCenter, navPos == PrefsStore.POS_CENTER, p)
+        styleSegmented(btnNavRight, navPos == PrefsStore.POS_RIGHT, p)
+        styleSegmented(btnDeckLeft, deckPos == PrefsStore.POS_LEFT, p)
+        styleSegmented(btnDeckCenter, deckPos == PrefsStore.POS_CENTER, p)
+        styleSegmented(btnDeckRight, deckPos == PrefsStore.POS_RIGHT, p)
     }
 
-    private fun refreshAll() {
-        allApps = AppRepository.loadApps(this, force = true)
-        refreshDesktop()
-        filterDrawer(searchApps.text?.toString().orEmpty())
-        refreshTaskbar()
-        onNotificationsChanged(DexNotificationListener.getNotifications())
+    private fun refreshAll(forceApps: Boolean = false) {
+        if (ioExecutor.isShutdown) return
+        ioExecutor.execute {
+            val loaded = try {
+                AppRepository.loadApps(applicationContext, force = forceApps)
+            } catch (_: Throwable) {
+                null
+            } ?: return@execute
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                allApps = loaded
+                refreshDesktop()
+                filterDrawer(searchApps.text?.toString().orEmpty())
+                refreshTaskbar()
+                onNotificationsChanged(DexNotificationListener.getNotifications())
+            }
+        }
     }
 
     private fun refreshDesktop() {
@@ -541,6 +996,12 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         } else {
             menu.menu.add(if (isDesktopPinned) "Unpin from Desktop" else "Pin to Desktop")
         }
+        if (FreeformLauncher.isRecent(app.packageName)) {
+            menu.menu.add("Close App")
+        }
+        if (FreeformLauncher.recentLaunched().isNotEmpty()) {
+            menu.menu.add("Close All Apps")
+        }
         menu.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "Open Floating Window" -> launchApp(app, freeform = true)
@@ -549,16 +1010,32 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
                 "Unpin from Taskbar" -> { prefs.unpinTaskbar(app.packageName); refreshTaskbar() }
                 "Pin to Desktop" -> { prefs.pinDesktop(app.packageName); refreshDesktop() }
                 "Remove from Desktop", "Unpin from Desktop" -> { prefs.unpinDesktop(app.packageName); refreshDesktop() }
+                "Close App" -> {
+                    FreeformLauncher.removeRecent(app.packageName)
+                    DexBridge.closeApp(display?.displayId ?: 0, app.packageName)
+                    refreshTaskbar()
+                }
+                "Close All Apps" -> {
+                    FreeformLauncher.clearRecent()
+                    DexNavOverlay.hideAllWindowBars()
+                    DexBridge.closeAll(display?.displayId ?: 0)
+                    refreshTaskbar()
+                }
             }
             true
         }
-        menu.show()
+        try {
+            menu.show()
+        } catch (_: Throwable) {
+            if (!desktopResumed) FreeformLauncher.bringDesktopHome(this, display?.displayId ?: 0)
+        }
     }
 
     private fun launchApp(app: AppEntry, freeform: Boolean) {
         closePanels()
         FreeformLauncher.launch(this, app, display?.displayId ?: 0, freeform)
         handler.postDelayed({ refreshTaskbar() }, 350)
+        handler.postDelayed({ DexBridge.requestWindowSync() }, 350L)
     }
 
     private fun launchPackageName(packageName: String, freeform: Boolean) {
@@ -568,27 +1045,36 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         } else {
             FreeformLauncher.launchPackage(this, packageName, null, display?.displayId ?: 0, freeform)
             handler.postDelayed({ refreshTaskbar() }, 350)
+            handler.postDelayed({ DexBridge.requestWindowSync() }, 350L)
         }
     }
 
     private fun launchIntent(intent: Intent, freeform: Boolean) {
         try {
-            val opts = android.app.ActivityOptions.makeBasic()
-            opts.launchDisplayId = display?.displayId ?: 0
-            if (freeform) {
-                // Best effort: let system decide or default; settings usually opens fine.
-                try {
-                    val m = android.app.ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
-                    m.invoke(opts, 5)
-                } catch (_: Throwable) {}
-            }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent, opts.toBundle())
+            FreeformLauncher.startOnDisplay(this, intent, display?.displayId ?: 0, freeform)
+            handler.postDelayed({ DexBridge.requestWindowSync() }, 350L)
         } catch (_: Throwable) {
-            try { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {
-                Toast.makeText(this, "Unable to open", Toast.LENGTH_SHORT).show()
-            }
+            Toast.makeText(this, "Unable to open", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun openWifiSettings() {
+        val candidates = listOf(
+            Intent(Settings.ACTION_WIFI_SETTINGS),
+            Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS)
+        )
+        for (i in candidates) {
+            try {
+                if (i.resolveActivity(packageManager) != null) {
+                    launchIntent(i, freeform = true)
+                    return
+                }
+            } catch (_: Throwable) {}
+        }
+        try {
+            launchIntent(Intent(Settings.ACTION_WIRELESS_SETTINGS), freeform = true)
+        } catch (_: Throwable) {}
     }
 
     private fun openDownloads() {
@@ -601,11 +1087,33 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         for (i in intents) {
             try {
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(i)
+                if (i.resolveActivity(packageManager) == null) continue
+                FreeformLauncher.startOnDisplay(this, i, display?.displayId ?: 0, prefs.defaultFreeform)
                 return
             } catch (_: Throwable) {}
         }
         Toast.makeText(this, "No downloads app found", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showRecentsActionsMenu(anchor: View): Boolean {
+        if (FreeformLauncher.recentLaunched().isEmpty()) return false
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add("Close All Apps")
+        menu.setOnMenuItemClickListener { item ->
+            if (item.title.toString() == "Close All Apps") {
+                FreeformLauncher.clearRecent()
+                DexNavOverlay.hideAllWindowBars()
+                DexBridge.closeAll(display?.displayId ?: 0)
+                refreshTaskbar()
+            }
+            true
+        }
+        return try {
+            menu.show()
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun exportUrisToPc(uris: List<Uri>) {
@@ -624,7 +1132,11 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
     }
 
     private fun togglePanel(panel: View) {
-        val wasVisible = panel.visibility == View.VISIBLE
+        DexNavOverlay.hideRecentsPopup()
+        val wasVisible = panel.visibility == View.VISIBLE && desktopResumed
+        if (!desktopResumed) {
+            FreeformLauncher.bringDesktopHome(this, display?.displayId ?: 0)
+        }
         closePanels()
         if (!wasVisible) {
             panel.visibility = View.VISIBLE
@@ -632,6 +1144,9 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
             if (panel == appDrawer) {
                 searchApps.setText("")
                 searchApps.requestFocus()
+            } else if (panel == quickPanel) {
+                updateWifi()
+                DexBridge.requestWifiStatus()
             }
         }
     }
@@ -659,11 +1174,22 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
 
     private fun updateWifi() {
         try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val wifiEnabled = wm?.isWifiEnabled
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val network = cm.activeNetwork
             val caps = cm.getNetworkCapabilities(network)
-            val wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-            wifiIcon.alpha = if (wifi) 1.0f else 0.35f
+            val connected = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            val on = wifiEnabled ?: connected
+            wifiIcon.alpha = if (connected) 1.0f else if (on) 0.7f else 0.35f
+            updatingWifiSwitch = true
+            switchWifi.isChecked = on
+            updatingWifiSwitch = false
+            if (!on) {
+                wifiStatusText.text = "Off"
+            } else if (wifiStatusText.text.isNullOrBlank() || wifiStatusText.text == "Checking..." || wifiStatusText.text == "Off") {
+                wifiStatusText.text = if (connected) "Connected" else "On"
+            }
         } catch (_: Throwable) {
             wifiIcon.alpha = 0.5f
         }
@@ -689,9 +1215,14 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         private val onMenu: (View, AppEntry) -> Unit
     ) : RecyclerView.Adapter<DesktopIconVH>() {
         private val items = mutableListOf<AppEntry>()
+        private var palette: DexPalette? = null
         fun submit(list: List<AppEntry>) {
             items.clear()
             items.addAll(list)
+            notifyDataSetChanged()
+        }
+        fun updatePalette(p: DexPalette) {
+            palette = p
             notifyDataSetChanged()
         }
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DesktopIconVH {
@@ -699,15 +1230,24 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
             return DesktopIconVH(v)
         }
         override fun getItemCount(): Int = items.size
-        override fun onBindViewHolder(holder: DesktopIconVH, position: Int) = holder.bind(items[position], onClick, onMenu)
+        override fun onBindViewHolder(holder: DesktopIconVH, position: Int) = holder.bind(items[position], palette, onClick, onMenu)
     }
 
     private class DesktopIconVH(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val icon: ImageView = itemView.findViewById(R.id.icon)
         private val label: TextView = itemView.findViewById(R.id.label)
-        fun bind(app: AppEntry, onClick: (AppEntry) -> Unit, onMenu: (View, AppEntry) -> Unit) {
+        fun bind(app: AppEntry, palette: DexPalette?, onClick: (AppEntry) -> Unit, onMenu: (View, AppEntry) -> Unit) {
             icon.setImageDrawable(app.icon)
             label.text = app.label
+            palette?.let {
+                label.setTextColor(it.textPrimary)
+                label.setShadowLayer(
+                    if (it.isDark) 3f else 0f,
+                    0f,
+                    if (it.isDark) 1f else 0f,
+                    if (it.isDark) 0xAA000000.toInt() else 0x00000000
+                )
+            }
             itemView.setOnClickListener { onClick(app) }
             itemView.setOnLongClickListener { onMenu(it, app); true }
             itemView.setOnGenericMotionListener { v, event ->
@@ -723,9 +1263,14 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         private val onMenu: (View, AppEntry) -> Unit
     ) : RecyclerView.Adapter<DrawerIconVH>() {
         private val items = mutableListOf<AppEntry>()
+        private var palette: DexPalette? = null
         fun submit(list: List<AppEntry>) {
             items.clear()
             items.addAll(list)
+            notifyDataSetChanged()
+        }
+        fun updatePalette(p: DexPalette) {
+            palette = p
             notifyDataSetChanged()
         }
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DrawerIconVH {
@@ -733,15 +1278,16 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
             return DrawerIconVH(v)
         }
         override fun getItemCount(): Int = items.size
-        override fun onBindViewHolder(holder: DrawerIconVH, position: Int) = holder.bind(items[position], onClick, onMenu)
+        override fun onBindViewHolder(holder: DrawerIconVH, position: Int) = holder.bind(items[position], palette, onClick, onMenu)
     }
 
     private class DrawerIconVH(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val icon: ImageView = itemView.findViewById(R.id.icon)
         private val label: TextView = itemView.findViewById(R.id.label)
-        fun bind(app: AppEntry, onClick: (AppEntry) -> Unit, onMenu: (View, AppEntry) -> Unit) {
+        fun bind(app: AppEntry, palette: DexPalette?, onClick: (AppEntry) -> Unit, onMenu: (View, AppEntry) -> Unit) {
             icon.setImageDrawable(app.icon)
             label.text = app.label
+            palette?.let { label.setTextColor(it.textPrimary) }
             itemView.setOnClickListener { onClick(app) }
             itemView.setOnLongClickListener { onMenu(it, app); true }
             itemView.setOnGenericMotionListener { v, event ->
@@ -756,9 +1302,14 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         private val onClick: (DexNotif) -> Unit
     ) : RecyclerView.Adapter<NotifVH>() {
         private val items = mutableListOf<DexNotif>()
+        private var palette: DexPalette? = null
         fun submit(list: List<DexNotif>) {
             items.clear()
             items.addAll(list)
+            notifyDataSetChanged()
+        }
+        fun updatePalette(p: DexPalette) {
+            palette = p
             notifyDataSetChanged()
         }
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): NotifVH {
@@ -766,19 +1317,26 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
             return NotifVH(v)
         }
         override fun getItemCount(): Int = items.size
-        override fun onBindViewHolder(holder: NotifVH, position: Int) = holder.bind(items[position], onClick)
+        override fun onBindViewHolder(holder: NotifVH, position: Int) = holder.bind(items[position], palette, onClick)
     }
 
     private class NotifVH(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val app: TextView = itemView.findViewById(R.id.notifApp)
         private val title: TextView = itemView.findViewById(R.id.notifTitle)
         private val text: TextView = itemView.findViewById(R.id.notifText)
-        fun bind(n: DexNotif, onClick: (DexNotif) -> Unit) {
+        fun bind(n: DexNotif, palette: DexPalette?, onClick: (DexNotif) -> Unit) {
             app.text = n.appName
             title.text = n.title.ifBlank { n.appName }
             title.visibility = if (n.title.isBlank()) View.GONE else View.VISIBLE
             text.text = n.text
             text.visibility = if (n.text.isBlank()) View.GONE else View.VISIBLE
+            palette?.let {
+                val r = (if (it.isGlass) 14f else 16f) * itemView.resources.displayMetrics.density
+                itemView.background = DexThemeStyler.pillDrawable(it.inputBg, r, it.hairline, 1)
+                app.setTextColor(it.accent)
+                title.setTextColor(it.textPrimary)
+                text.setTextColor(it.textSecondary)
+            }
             itemView.setOnClickListener { onClick(n) }
         }
     }
@@ -787,5 +1345,9 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         override fun getItemOffsets(outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State) {
             outRect.set(6, 6, 6, 6)
         }
+    }
+
+    companion object {
+        const val ACTION_SET_THEME = "com.pixeldex.launcher.ACTION_SET_THEME"
     }
 }

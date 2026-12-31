@@ -100,6 +100,23 @@ class PrefsStore(context: Context) {
         get() = prefs.getString(KEY_DECK_POS, POS_CENTER) ?: POS_CENTER
         set(value) = prefs.edit().putString(KEY_DECK_POS, normalizePos(value)).apply()
 
+    var uiTheme: String
+        get() = prefs.getString(KEY_UI_THEME, THEME_MATERIAL_YOU) ?: THEME_MATERIAL_YOU
+        set(value) = prefs.edit().putString(KEY_UI_THEME, normalizeTheme(value)).apply()
+
+    var uiDarkMode: Boolean
+        get() = prefs.getBoolean(KEY_UI_DARK, true)
+        set(value) = prefs.edit().putBoolean(KEY_UI_DARK, value).apply()
+
+    var imeMode: String
+        get() = if (prefs.getString(KEY_IME_MODE, IME_EN)?.lowercase() == IME_VI) IME_VI else IME_EN
+        set(value) = prefs.edit().putString(KEY_IME_MODE, if (value.lowercase() == IME_VI) IME_VI else IME_EN).apply()
+
+    private fun normalizeTheme(value: String): String = when (value.lowercase()) {
+        THEME_LIQUID_GLASS, "liquid-glass" -> THEME_LIQUID_GLASS
+        else -> THEME_MATERIAL_YOU
+    }
+
     private fun normalizePos(value: String): String = when (value.lowercase()) {
         POS_LEFT -> POS_LEFT
         POS_CENTER -> POS_CENTER
@@ -180,12 +197,19 @@ class PrefsStore(context: Context) {
         const val POS_LEFT = "left"
         const val POS_CENTER = "center"
         const val POS_RIGHT = "right"
+        const val THEME_MATERIAL_YOU = "material_you"
+        const val THEME_LIQUID_GLASS = "liquid_glass"
+        const val IME_EN = "en"
+        const val IME_VI = "vi"
         private const val PREFS = "pixeldex_prefs"
         private const val KEY_DESKTOP = "desktop_pinned"
         private const val KEY_TASKBAR = "taskbar_pinned"
         private const val KEY_FREEFORM = "default_freeform"
         private const val KEY_NAV_POS = "nav_position"
         private const val KEY_DECK_POS = "deck_position"
+        private const val KEY_UI_THEME = "ui_theme"
+        private const val KEY_UI_DARK = "ui_dark_mode"
+        private const val KEY_IME_MODE = "ime_mode"
         private const val SEPARATOR = "|"
 
         /** Common apps seeded onto the desktop (up to 8) and taskbar (up to 5). */

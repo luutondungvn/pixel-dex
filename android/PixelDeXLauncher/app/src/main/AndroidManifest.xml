@@ -8,6 +8,7 @@
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:allowBackup="true"
@@ -77,6 +78,20 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/dex_accessibility_config" />
+        </service>
+
+        <!-- Independent internal keyboard (EN / VI Telex Unicode) for DeX virtual display. -->
+        <service
+            android:name=".DexImeService"
+            android:exported="true"
+            android:label="Pixel DeX Keyboard (EN / VI Telex)"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/dex_ime_method" />
         </service>
     </application>
 </manifest>

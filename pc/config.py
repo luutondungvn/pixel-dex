@@ -35,9 +35,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "stay_awake": True,
     "fullscreen": False,
     "auto_launch_usb": True,
+    "auto_connect_wifi": True,
+    "auto_launch_wifi": False,
+    "prefer_wifi": False,
     "auto_pull_topc": True,
     "mouse_mode": "sdk",
-    "keyboard_mode": "uhid",
+    "keyboard_mode": "sdk",
     "video_codec": "h265",
     "video_bitrate": "40M",
     "max_fps": 60,
@@ -49,6 +52,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "window_borderless": True,
     "full_range_color": True,
     "render_driver": "direct3d11",
+    "ui_theme": "material_you",
+    "ui_mode": "dark",
+    "accent_seed": "blue",
 }
 
 # Backward-compatible name used by existing code/tests.

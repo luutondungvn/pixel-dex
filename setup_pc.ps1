@@ -5,8 +5,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
-Write-Host "=== 1. Installing Python dependencies (pillow, pystray, windnd) ===" -ForegroundColor Cyan
-python -m pip install --upgrade pillow pystray windnd
+Write-Host "=== 1. Installing Python dependencies (pillow, pystray, windnd, pywebview) ===" -ForegroundColor Cyan
+python -m pip install --upgrade pillow pystray windnd pywebview
 
 Write-Host "=== 2. Downloading latest portable scrcpy (win64) ===" -ForegroundColor Cyan
 $scrcpyDir = Join-Path $root 'tools\scrcpy'
@@ -26,14 +26,14 @@ if ($existing) {
 }
 
 Write-Host "=== 3. Configuring Android SDK local.properties (if Android SDK installed) ===" -ForegroundColor Cyan
-$sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
-if (Test-Path $sdk) {
+$sdk = @('D:\Android\Sdk', (Join-Path $env:LOCALAPPDATA 'Android\Sdk')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($sdk) {
     $escaped = $sdk.Replace('\', '\\').Replace(':', '\:')
     $localProps = Join-Path $root 'android\PixelDeXLauncher\local.properties'
     Set-Content -Path $localProps -Value "sdk.dir=$escaped" -Encoding ASCII
     Write-Host "Wrote $localProps" -ForegroundColor Green
 } else {
-    Write-Host "Android SDK not found at $sdk (only needed if rebuilding the APK)." -ForegroundColor Yellow
+    Write-Host "Android SDK not found at D:\Android\Sdk or $env:LOCALAPPDATA\Android\Sdk (only needed if rebuilding the APK)." -ForegroundColor Yellow
 }
 
 Write-Host "=== 4. Running smoke tests ===" -ForegroundColor Cyan

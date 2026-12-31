@@ -5,8 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.max
 import kotlin.math.min
 
@@ -18,16 +20,23 @@ import kotlin.math.min
  */
 object FreeformLauncher {
 
-    /** WINDOWING_MODE_FREEFORM (hidden ActivityOptions API, invoked reflectively). */
+    /** WINDOWING_MODE_FULLSCREEN / FREEFORM (hidden ActivityOptions API, invoked reflectively). */
+    private const val WINDOWING_MODE_FULLSCREEN = 1
     private const val WINDOWING_MODE_FREEFORM = 5
 
     private const val CASCADE_SLOTS = 6
     private const val CASCADE_DX = 40
     private const val CASCADE_DY = 32
-    private const val TASKBAR_DP = 56
+    const val WINDOW_BAR_DP = 36
+    const val TASKBAR_DP = 56
+    const val TASKBAR_CLEARANCE_DP = 68
 
     /** MRU list of recently launched package names (newest first, max 8). */
-    val recentLaunched: MutableList<String> = ArrayList()
+    val recentLaunched: MutableList<String> = CopyOnWriteArrayList()
+
+    /** Uptime timestamp of the last app launch initiated through this launcher. */
+    @Volatile
+    var lastLaunchAt: Long = 0L
 
     private var cascadeIndex = 0
 
@@ -73,29 +82,78 @@ object FreeformLauncher {
         val options = ActivityOptions.makeBasic()
         options.launchDisplayId = displayId
 
-        if (freeform) {
-            options.launchBounds = calculateBounds(context, displayId)
-            try {
-                val method = ActivityOptions::class.java.getMethod(
-                    "setLaunchWindowingMode",
-                    Int::class.javaPrimitiveType
-                )
-                method.invoke(options, WINDOWING_MODE_FREEFORM)
-            } catch (t: Throwable) {
-                // Hidden API unavailable on this build: launchBounds alone still works.
-            }
+        // Always launch in FREEFORM on the DeX display:
+        // - freeform=true  -> cascading landscape window (~76% x 82%)
+        // - freeform=false -> maximized edge-to-edge landscape bounds (bypasses Android 16
+        //                     portrait letterboxing on Facebook/Instagram/portrait-locked apps!)
+        options.launchBounds = if (freeform) {
+            calculateBounds(context, displayId)
+        } else {
+            calculateFullscreenBounds(context, displayId)
+        }
+        try {
+            val method = ActivityOptions::class.java.getMethod(
+                "setLaunchWindowingMode",
+                Int::class.javaPrimitiveType
+            )
+            method.invoke(options, WINDOWING_MODE_FREEFORM)
+        } catch (_: Throwable) {
+            // Hidden API unavailable on this build.
         }
 
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (freeform) intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+        lastLaunchAt = SystemClock.uptimeMillis()
 
         try {
             context.startActivity(intent, options.toBundle())
-        } catch (t: Throwable) {
-            // Never let a single broken app crash the desktop.
+        } catch (_: Throwable) {
             try {
                 context.startActivity(intent)
-            } catch (ignored: Throwable) {
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun calculateFullscreenBounds(context: Context, displayId: Int): Rect {
+        val metrics = displayMetrics(context, displayId)
+        val windowBarPx = (WINDOW_BAR_DP * metrics.density + 0.5f).toInt()
+        val taskbarPx = (TASKBAR_CLEARANCE_DP * metrics.density + 0.5f).toInt()
+        return Rect(
+            0,
+            windowBarPx,
+            max(1, metrics.widthPixels),
+            max(windowBarPx + 100, metrics.heightPixels - taskbarPx)
+        )
+    }
+
+    fun bringDesktopHome(context: Context, displayId: Int) {
+        val intent = Intent(context, DesktopActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val options = ActivityOptions.makeBasic()
+        options.launchDisplayId = displayId
+        val metrics = displayMetrics(context, displayId)
+        options.launchBounds = Rect(
+            0,
+            0,
+            max(1, metrics.widthPixels),
+            max(1, metrics.heightPixels)
+        )
+        try {
+            val method = ActivityOptions::class.java.getMethod(
+                "setLaunchWindowingMode",
+                Int::class.javaPrimitiveType
+            )
+            method.invoke(options, WINDOWING_MODE_FULLSCREEN)
+        } catch (_: Throwable) {
+            // Hidden API unavailable on this build.
+        }
+        try {
+            context.startActivity(intent, options.toBundle())
+        } catch (_: Throwable) {
+            try {
+                context.startActivity(intent)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -111,38 +169,64 @@ object FreeformLauncher {
 
     fun isRecent(packageName: String): Boolean = recentLaunched.contains(packageName)
 
+    fun removeRecent(packageName: String) {
+        recentLaunched.remove(packageName)
+    }
+
+    fun clearRecent() {
+        recentLaunched.clear()
+    }
+
+    fun syncRecent(openPackages: List<String>) {
+        val openSet = openPackages.toSet()
+        recentLaunched.retainAll(openSet)
+        for (pkg in openPackages) {
+            if (!recentLaunched.contains(pkg)) {
+                recentLaunched.add(pkg)
+            }
+        }
+        while (recentLaunched.size > 8) {
+            recentLaunched.removeAt(recentLaunched.size - 1)
+        }
+    }
+
     // ----------------------------------------------------------- window bounds
 
     /**
-     * ~62% x ~72% of the usable display (minus the 56dp taskbar), cascaded by
-     * +40px/+32px across 6 slots and clamped so windows stay on screen.
+     * Floating window bounds: ~80% x ~84% of the usable area between the 36dp
+     * window control bar and 56dp taskbar, cascaded by +40px/+32px across 6
+     * slots and clamped so windows stay on screen.
      */
-    private fun calculateBounds(context: Context, displayId: Int): Rect {
+    fun calculateBounds(context: Context, displayId: Int): Rect {
         val metrics = displayMetrics(context, displayId)
         val density = metrics.density
 
         val screenW = metrics.widthPixels
-        val taskbarPx = (TASKBAR_DP * density + 0.5f).toInt()
-        val usableH = max(1, metrics.heightPixels - taskbarPx)
+        val screenH = metrics.heightPixels
+        val windowBarPx = (WINDOW_BAR_DP * density + 0.5f).toInt()
+        val taskbarPx = (TASKBAR_CLEARANCE_DP * density + 0.5f).toInt()
+        val usableH = max(1, screenH - taskbarPx - windowBarPx)
 
-        val minW = (360 * density).toInt()
-        val minH = (280 * density).toInt()
-
-        var w = max(minW, (screenW * 0.62f).toInt())
-        var h = max(minH, (usableH * 0.72f).toInt())
-        w = min(w, screenW)
-        h = min(h, usableH)
+        var w = (screenW * 0.80f).toInt()
+        var h = (usableH * 0.84f).toInt()
+        w = w.coerceIn(1, screenW)
+        h = h.coerceIn(1, usableH)
 
         val slot = cascadeIndex % CASCADE_SLOTS
         cascadeIndex = (cascadeIndex + 1) % CASCADE_SLOTS
 
         var left = ((screenW - w) / 2) + slot * CASCADE_DX
-        var top = ((usableH - h) / 2) + slot * CASCADE_DY
+        var top = windowBarPx + ((usableH - h) / 2) + slot * CASCADE_DY
 
-        left = min(max(0, left), screenW - w)
-        top = min(max(0, top), usableH - h)
+        left = left.coerceIn(0, max(0, screenW - w))
+        top = top.coerceIn(windowBarPx, max(windowBarPx, screenH - taskbarPx - h))
 
         return Rect(left, top, left + w, top + h)
+    }
+
+    fun displayRealSize(context: Context, displayId: Int): Pair<Int, Int> {
+        val metrics = displayMetrics(context, displayId)
+        return metrics.widthPixels to metrics.heightPixels
     }
 
     private fun displayMetrics(context: Context, displayId: Int): DisplayMetrics {
