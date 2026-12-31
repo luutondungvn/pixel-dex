@@ -834,6 +834,55 @@ class AdbHelper:
         time.sleep(0.35)
         return self.get_wifi_status(serial)
 
+    @staticmethod
+    def _parse_bluetooth_status_output(out: str) -> dict[str, Any]:
+        """Parse ``dumpsys bluetooth_manager`` output into enabled/connected/device."""
+        low = out.lower()
+        enabled = False
+        if "enabled: true" in low or "state: on" in low:
+            enabled = True
+        elif "enabled: false" in low or "state: off" in low:
+            enabled = False
+        connected = "connectionstate: state_connected" in low or "mconnectionstate: 2" in low
+        device = ""
+        for line in out.splitlines():
+            s = line.strip()
+            if s.startswith("name:") and "active" in low:
+                val = s.split(":", 1)[1].strip()
+                if val and val.lower() not in ("null", "none"):
+                    device = val
+                    break
+        return {"enabled": enabled, "connected": connected, "device": device}
+
+    def get_bluetooth_status(self, serial: str) -> dict[str, Any]:
+        """Query ``dumpsys bluetooth_manager`` (with settings fallback) on the device."""
+        _, out, _ = self._run(
+            ["-s", serial, "shell", "dumpsys", "bluetooth_manager"], timeout=5
+        )
+        parsed = self._parse_bluetooth_status_output(out)
+        if not out.strip():
+            _, val, _ = self._run(
+                ["-s", serial, "shell", "settings", "get", "global", "bluetooth_on"],
+                timeout=4,
+            )
+            parsed["enabled"] = val.strip() == "1"
+        return parsed
+
+    def set_bluetooth_enabled(self, serial: str, enabled: bool) -> dict[str, Any]:
+        """Enable/disable Bluetooth via ``cmd bluetooth_manager`` and return fresh status."""
+        cmd = "enable" if enabled else "disable"
+        rc, _, _ = self._run(
+            ["-s", serial, "shell", "cmd", "bluetooth_manager", cmd],
+            timeout=8,
+        )
+        if rc != 0:
+            self._run(
+                ["-s", serial, "shell", "svc", "bluetooth", cmd],
+                timeout=8,
+            )
+        time.sleep(0.45)
+        return self.get_bluetooth_status(serial)
+
     def broadcast_launcher(
         self, serial: str, action: str, extras: dict[str, str]
     ) -> None:

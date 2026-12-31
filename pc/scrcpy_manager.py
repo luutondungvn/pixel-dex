@@ -522,6 +522,37 @@ class ScrcpyManager:
                 )
 
             spawn(wifi_status)
+        elif action == "BLUETOOTH_TOGGLE":
+            mode = arg1.lower()
+
+            def bluetooth_toggle() -> None:
+                st = self.adb_helper.set_bluetooth_enabled(serial, mode == "enable")
+                self.adb_helper.broadcast_launcher(
+                    serial,
+                    "com.pixeldex.launcher.ACTION_BLUETOOTH_STATE",
+                    {
+                        "enabled": "true" if st["enabled"] else "false",
+                        "connected": "true" if st["connected"] else "false",
+                        "device": st["device"],
+                    },
+                )
+
+            spawn(bluetooth_toggle)
+        elif action == "BLUETOOTH_STATUS":
+
+            def bluetooth_status() -> None:
+                st = self.adb_helper.get_bluetooth_status(serial)
+                self.adb_helper.broadcast_launcher(
+                    serial,
+                    "com.pixeldex.launcher.ACTION_BLUETOOTH_STATE",
+                    {
+                        "enabled": "true" if st["enabled"] else "false",
+                        "connected": "true" if st["connected"] else "false",
+                        "device": st["device"],
+                    },
+                )
+
+            spawn(bluetooth_status)
 
     # ------------------------------------------------------------------ #
     def _reader(

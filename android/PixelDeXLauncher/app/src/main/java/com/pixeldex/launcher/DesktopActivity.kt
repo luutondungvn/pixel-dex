@@ -1,6 +1,8 @@
 package com.pixeldex.launcher
 
 import android.app.DownloadManager
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -93,10 +95,14 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
     private lateinit var dateText: TextView
     private lateinit var batteryText: TextView
     private lateinit var wifiIcon: ImageView
+    private lateinit var bluetoothIcon: ImageView
     private lateinit var switchFreeform: Switch
     private lateinit var switchWifi: Switch
     private lateinit var wifiStatusText: TextView
     private lateinit var btnWifiSettings: TextView
+    private lateinit var switchBluetooth: Switch
+    private lateinit var bluetoothStatusText: TextView
+    private lateinit var btnBluetoothSettings: TextView
     private lateinit var btnImeMode: TextView
     private lateinit var btnImeEn: TextView
     private lateinit var btnImeVi: TextView
@@ -109,6 +115,7 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
     private var allApps: List<AppEntry> = emptyList()
     private var desktopResumed: Boolean = false
     private var updatingWifiSwitch = false
+    private var updatingBluetoothSwitch = false
     private var wifiOffConfirmUntil = 0L
     private var lastMaximizeRequestAt = 0L
     private lateinit var desktopAdapter: DesktopIconAdapter
@@ -183,6 +190,25 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         }
     }
 
+    private val bluetoothStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != DexBridge.ACTION_BLUETOOTH_STATE) return
+            val enabled = intent.getStringExtra("enabled") == "true"
+            val connected = intent.getStringExtra("connected") == "true"
+            val device = intent.getStringExtra("device").orEmpty()
+            bluetoothIcon.alpha = if (connected) 1.0f else if (enabled) 0.78f else 0.35f
+            bluetoothStatusText.text = when {
+                !enabled -> "Off"
+                device.isNotBlank() -> device
+                connected -> "Connected"
+                else -> "On"
+            }
+            updatingBluetoothSwitch = true
+            switchBluetooth.isChecked = enabled
+            updatingBluetoothSwitch = false
+        }
+    }
+
     private val tasksUpdatedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != DexBridge.ACTION_TASKS_UPDATED) return
@@ -217,6 +243,18 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
             if (intent?.action != WifiManager.WIFI_STATE_CHANGED_ACTION) return
             updateWifi()
             DexBridge.requestWifiStatus()
+        }
+    }
+
+    private val bluetoothAdapterReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                BluetoothAdapter.ACTION_STATE_CHANGED,
+                BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED -> {
+                    updateBluetooth()
+                    DexBridge.requestBluetoothStatus()
+                }
+            }
         }
     }
 
@@ -309,6 +347,13 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         } catch (_: Throwable) {}
         try {
             registerReceiver(
+                bluetoothStateReceiver,
+                IntentFilter(DexBridge.ACTION_BLUETOOTH_STATE),
+                Context.RECEIVER_EXPORTED
+            )
+        } catch (_: Throwable) {}
+        try {
+            registerReceiver(
                 tasksUpdatedReceiver,
                 IntentFilter(DexBridge.ACTION_TASKS_UPDATED),
                 Context.RECEIVER_EXPORTED
@@ -335,6 +380,13 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
             )
         } catch (_: Throwable) {}
         try {
+            val btFilter = IntentFilter().apply {
+                addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+                addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
+            }
+            registerReceiver(bluetoothAdapterReceiver, btFilter)
+        } catch (_: Throwable) {}
+        try {
             val pkgFilter = IntentFilter().apply {
                 addAction(Intent.ACTION_PACKAGE_ADDED)
                 addAction(Intent.ACTION_PACKAGE_REMOVED)
@@ -352,8 +404,10 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         hideSystemBars()
         refreshAll(forceApps = false)
         updateWifi()
+        updateBluetooth()
         DexAccessibilityService.requestWindowSync()
         DexBridge.requestWifiStatus()
+        DexBridge.requestBluetoothStatus()
     }
 
     override fun onPause() {
@@ -372,10 +426,12 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         try { unregisterReceiver(timeReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(themeSyncReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(wifiStateReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(bluetoothStateReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(tasksUpdatedReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(windowsSyncReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(imeModeReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(wifiManagerReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(bluetoothAdapterReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(packageChangeReceiver) } catch (_: Throwable) {}
         DexNavOverlay.onAppsChanged = null
         DexAccessibilityService.onAppsUpdated = null
@@ -440,10 +496,14 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         dateText = findViewById(R.id.dateText)
         batteryText = findViewById(R.id.batteryText)
         wifiIcon = findViewById(R.id.wifiIcon)
+        bluetoothIcon = findViewById(R.id.bluetoothIcon)
         switchFreeform = findViewById(R.id.switchFreeform)
         switchWifi = findViewById(R.id.switchWifi)
         wifiStatusText = findViewById(R.id.wifiStatusText)
         btnWifiSettings = findViewById(R.id.btnWifiSettings)
+        switchBluetooth = findViewById(R.id.switchBluetooth)
+        bluetoothStatusText = findViewById(R.id.bluetoothStatusText)
+        btnBluetoothSettings = findViewById(R.id.btnBluetoothSettings)
         btnImeMode = findViewById(R.id.btnImeMode)
         btnImeEn = findViewById(R.id.btnImeEn)
         btnImeVi = findViewById(R.id.btnImeVi)
@@ -521,6 +581,14 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         btnWifiSettings.setOnClickListener {
             closePanels()
             openWifiSettings()
+        }
+        switchBluetooth.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingBluetoothSwitch) return@setOnCheckedChangeListener
+            DexBridge.toggleBluetooth(isChecked)
+        }
+        btnBluetoothSettings.setOnClickListener {
+            closePanels()
+            openBluetoothSettings()
         }
         btnImeMode.setOnClickListener {
             val next = if (prefs.imeMode == PrefsStore.IME_VI) PrefsStore.IME_EN else PrefsStore.IME_VI
@@ -631,6 +699,25 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
                 event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)
             ) {
                 showRecentsActionsMenu(view)
+            } else false
+        }
+
+        bluetoothIcon.setOnClickListener {
+            togglePanel(quickPanel)
+            DexBridge.requestBluetoothStatus()
+        }
+        bluetoothIcon.setOnLongClickListener {
+            closePanels()
+            openBluetoothSettings()
+            true
+        }
+        bluetoothIcon.setOnGenericMotionListener { _, event ->
+            if (event.action == MotionEvent.ACTION_BUTTON_PRESS &&
+                event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)
+            ) {
+                closePanels()
+                openBluetoothSettings()
+                true
             } else false
         }
 
@@ -765,12 +852,15 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         btnOpenDownloads.setTextColor(p.textPrimary)
         btnWifiSettings.background = DexThemeStyler.pillDrawable(p.pillIdleBg, actionRadius)
         btnWifiSettings.setTextColor(p.textPrimary)
+        btnBluetoothSettings.background = DexThemeStyler.pillDrawable(p.pillIdleBg, actionRadius)
+        btnBluetoothSettings.setTextColor(p.textPrimary)
 
         // Recolor panel texts & icons for Dark/Light WCAG AA contrast
         recolorPanelTexts(appDrawer, p)
         recolorPanelTexts(quickPanel, p)
         recolorPanelTexts(notificationPanel, p)
         wifiStatusText.setTextColor(p.textSecondary)
+        bluetoothStatusText.setTextColor(p.textSecondary)
         launchModeValue.setTextColor(p.accent)
         btnClearNotifs.setTextColor(p.accent)
         appCount.setTextColor(p.textSecondary)
@@ -779,6 +869,7 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         dateText.setTextColor(p.textSecondary)
         batteryText.setTextColor(p.textPrimary)
         wifiIcon.setColorFilter(p.iconTint)
+        bluetoothIcon.setColorFilter(p.iconTint)
 
         // Tint monochrome taskbar icons (look up inside taskbar so it works when pinned as overlay)
         listOf(
@@ -1077,6 +1168,24 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
         } catch (_: Throwable) {}
     }
 
+    private fun openBluetoothSettings() {
+        val candidates = listOf(
+            Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS)
+        )
+        for (i in candidates) {
+            try {
+                if (i.resolveActivity(packageManager) != null) {
+                    launchIntent(i, freeform = true)
+                    return
+                }
+            } catch (_: Throwable) {}
+        }
+        try {
+            launchIntent(Intent(Settings.ACTION_SETTINGS), freeform = true)
+        } catch (_: Throwable) {}
+    }
+
     private fun openDownloads() {
         // Try system downloads UI first, then file manager
         val intents = listOf(
@@ -1192,6 +1301,28 @@ class DesktopActivity : AppCompatActivity(), DexNotificationListener.Listener {
             }
         } catch (_: Throwable) {
             wifiIcon.alpha = 0.5f
+        }
+    }
+
+    private fun updateBluetooth() {
+        try {
+            val bm = applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val adapter = bm?.adapter
+            val on = adapter?.isEnabled == true
+            bluetoothIcon.alpha = if (on) 0.85f else 0.35f
+            updatingBluetoothSwitch = true
+            switchBluetooth.isChecked = on
+            updatingBluetoothSwitch = false
+            if (!on) {
+                bluetoothStatusText.text = "Off"
+            } else if (bluetoothStatusText.text.isNullOrBlank() ||
+                bluetoothStatusText.text == "Checking..." ||
+                bluetoothStatusText.text == "Off"
+            ) {
+                bluetoothStatusText.text = "On"
+            }
+        } catch (_: Throwable) {
+            bluetoothIcon.alpha = 0.5f
         }
     }
 

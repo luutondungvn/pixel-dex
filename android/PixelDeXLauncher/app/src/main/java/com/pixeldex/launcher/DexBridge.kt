@@ -15,6 +15,7 @@ object DexBridge {
     private val seq = AtomicInteger(0)
 
     const val ACTION_WIFI_STATE = "com.pixeldex.launcher.ACTION_WIFI_STATE"
+    const val ACTION_BLUETOOTH_STATE = "com.pixeldex.launcher.ACTION_BLUETOOTH_STATE"
     const val ACTION_TASKS_UPDATED = "com.pixeldex.launcher.ACTION_TASKS_UPDATED"
     const val ACTION_WINDOWS_SYNC = "com.pixeldex.launcher.ACTION_WINDOWS_SYNC"
     const val ACTION_IME_MODE_CHANGED = "com.pixeldex.launcher.ACTION_IME_MODE_CHANGED"
@@ -49,6 +50,14 @@ object DexBridge {
 
     fun requestWifiStatus() {
         send("WIFI_STATUS", "", "")
+    }
+
+    fun toggleBluetooth(enable: Boolean) {
+        send("BLUETOOTH_TOGGLE", if (enable) "enable" else "disable", "")
+    }
+
+    fun requestBluetoothStatus() {
+        send("BLUETOOTH_STATUS", "", "")
     }
 
     fun requestWindowSync() {

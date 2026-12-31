@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## v1.9 (2026-12-31)
+- Added Bluetooth icon (`ic_bluetooth.xml` / `bluetoothIcon`) to the bottom-right taskbar system tray next to Wi-Fi (`activity_desktop.xml`, `DesktopActivity.kt`, `DexThemeStyler` tinting): left-click opens Quick Settings & refreshes Bluetooth state; right-click / long-press opens Bluetooth Devices settings.
+- Added Bluetooth toggle switch, live status (`Off` / `On` / `Connected` / active device), and `Bluetooth Devices` button to Quick Settings (`activity_desktop.xml`, `DesktopActivity.kt`, `AndroidManifest.xml`).
+- Added `BLUETOOTH_TOGGLE` / `BLUETOOTH_STATUS` ADB bridge (`DexBridge.kt`, `pc/scrcpy_manager.py`, `pc/adb_helper.py`) and parser unit tests (`pc/test_smoke.py`).
+
 ## v1.8 (2026-12-31)
 - Added independent built-in keyboard (`DexImeService.kt` + `TelexEngine.kt`, `EN` / `VI` Telex Unicode matching Gboard/Gapps NFC standard, zero soft keyboard popup, `Ctrl+Space` global toggle) completely decoupled from PC system IME (`EVKey64` / UniKey / Windows IME).
 - Added `EN` / `VI` toggle pill right next to the Wi-Fi icon in the bottom-right taskbar + `Input language` segmented selector in Quick Settings (`DesktopActivity.kt`, `activity_desktop.xml`, `AppModel.kt`, `DexBridge.kt`).

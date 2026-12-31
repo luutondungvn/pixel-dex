@@ -255,6 +255,15 @@ RootTask id=3591 bounds=[0,0][1920,1080] displayId=45 userId=0
     wifi_off = AdbHelper._parse_wifi_status_output("Wifi is disabled\n")
     assert wifi_off == {"enabled": False, "ssid": ""}, wifi_off
 
+    bt_on = AdbHelper._parse_bluetooth_status_output(
+        "Bluetooth Status\n  enabled: true\n  state: ON\n  mConnectionState: 2\n"
+    )
+    assert bt_on["enabled"] is True and bt_on["connected"] is True, bt_on
+    bt_off = AdbHelper._parse_bluetooth_status_output("enabled: false\nstate: OFF\n")
+    assert bt_off == {"enabled": False, "connected": False, "device": ""}, bt_off
+    assert hasattr(AdbHelper, "get_bluetooth_status")
+    assert hasattr(AdbHelper, "set_bluetooth_enabled")
+
     # Internal IME & PC IME guard wiring
     from ime_guard import ScrcpyImeGuard
 
